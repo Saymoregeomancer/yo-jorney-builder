@@ -7,7 +7,7 @@ import sys
 APP_NAME = "YoJourneyBuilder"
 
 # ---------- Структура папок усередині Основної директорії ----------
-DOWNLOADED_DIR = "downloaded-images"   # Step 3: завантажені фото (по підпапці на артикул)
+DOWNLOADED_DIR = "downloaded-images"   # фото по підпапці на артикул (джерело для «Відбір фото»)
 PNG_DIR = "png"                        # вирізані PNG одягу — вхід для обкладинок одягу
 PNG_SHOES_DIR = "png_shoes"            # вирізані PNG взуття — вхід для обкладинок взуття
 PNG_BC_DIR = "png_bc"                  # використані PNG (архів, з нього робляться дитячі обкладинки)
@@ -63,9 +63,6 @@ _CONFIG_FILE = "config.json"
 _DEFAULTS = {
     "base_dir": "",
     "excel_path": "",
-    "api_key": "",
-    "region": "",
-    "proxy": "",
     "theme": "dark",
 }
 

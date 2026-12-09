@@ -27,14 +27,19 @@ async function refreshState() {
   const baseName = (c.base_dir || "").split(/[\\/]/).filter(Boolean).pop();
   $("#packName").textContent = (baseName || "<Основна директорія>") + ".zip";
 
-  if (!$("#apiKey").value) $("#apiKey").value = c.api_key || "";
-  if (!$("#region").value) $("#region").value = c.region || "";
-  if (!$("#proxy").value) $("#proxy").value = c.proxy || "";
   if (!$("#angle").value) setAngle(state.default_angle);
 
   fillDirSelects();
   if ($("#gallerySrc").value !== gallery.source) galleryLoadSource();
+  if (c.base_dir !== loadedBase) {
+    loadedBase = c.base_dir;
+    nfLoad();
+    for (const t in tabLoaded) tabLoaded[t] = false;
+    manualClear();
+    loadTab(activeTab, true);
+  }
 }
+let loadedBase = null;
 
 function setPath(textSel, fieldSel, value, exists) {
   const el = $(textSel);
@@ -93,12 +98,13 @@ function setBusy(value) {
   busy = value;
   document.body.classList.toggle("busy", value);
   document.querySelectorAll("button:not(#themeToggle), select, input").forEach((el) => {
-    if (el.closest(".topbar")) return;
+    if (el.closest(".topbar") || el.classList.contains("ws-tab")) return;
     el.disabled = value;
   });
   if (!value) {
     fillDirSelects();
     renderPager();
+    manualSyncControls();
   }
 }
 
@@ -161,22 +167,6 @@ function openFolder(sub) {
   eel.open_folder(sub)().then((r) => r && !r.ok && toast(r.error, "err"));
 }
 
-async function downloadImages() {
-  await eel.save_settings({ proxy: $("#proxy").value.trim() })();
-  run("download_images", $("#apiKey").value.trim(), $("#region").value.trim());
-}
-
-async function chooseGroupDir() {
-  if (busy) return;
-  const res = await eel.choose_group_dir()();
-  if (res && res.ok && res.path) $("#groupPath").value = res.path;
-  else if (res && !res.ok) toast(res.error, "err");
-}
-
-function groupImages() {
-  run("group_images", $("#groupPath").value.trim());
-}
-
 // ------------------------------------------------------------------ бекап
 let modalResolve = null;
 
@@ -221,17 +211,6 @@ function resetAngle() {
 }
 $("#angleRange").addEventListener("input", (e) => ($("#angle").value = e.target.value));
 $("#angle").addEventListener("input", (e) => ($("#angleRange").value = e.target.value));
-
-// ------------------------------------------------------------------ збереження полів
-["#apiKey", "#region", "#proxy"].forEach((sel) => {
-  $(sel).addEventListener("change", () => {
-    eel.save_settings({
-      api_key: $("#apiKey").value.trim(),
-      region: $("#region").value.trim(),
-      proxy: $("#proxy").value.trim(),
-    })();
-  });
-});
 
 // ------------------------------------------------------------------ прогрес / статус / тости
 eel.expose(setProgress);
@@ -704,9 +683,10 @@ class ImageEditor {
     }
   }
 
-  changed() {
+  // kind: "angle" — зміна нахилу (панель зберігає її з довшою затримкою), "edit" — решта.
+  changed(kind = "edit") {
     this.layout();
-    if (this.onChange) this.onChange();
+    if (this.onChange) this.onChange(kind);
   }
 
   quarterTurn(delta) {
@@ -726,7 +706,15 @@ class ImageEditor {
     v = Math.max(-45, Math.min(45, Number(v) || 0));
     this.angle = Math.round(v * 10) / 10;
     this.autoCrop();
-    this.changed();
+    this.changed("angle");
+  }
+
+  // Стрілки ← →: нахил у бік стрілки.
+  nudgeAngle(delta) {
+    if (!this.img || this.saving) return;
+    const v = Math.max(-45, Math.min(45, Math.round((this.angle + delta) * 10) / 10));
+    this.setAngleInputs(v);
+    this.setAngle(v);
   }
 
   reset() {
@@ -872,6 +860,11 @@ document.addEventListener("keydown", (e) => {
   if (!modalOpen) return;
   if (e.key === "Escape") editorClose(true);
   else if (e.key === "Enter" && !e.target.closest("button")) editorClose(true);
+  else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.ctrlKey && !e.altKey &&
+           !e.target.closest("input, select, textarea")) {
+    e.preventDefault();
+    modalEditor.nudgeAngle((e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 1 : 0.1));
+  }
 });
 
 // СКМ: mousedown гасимо, щоб не вмикався автоскрол колесиком.
@@ -887,8 +880,9 @@ thumbsBox.addEventListener("auxclick", (e) => {
   }
 });
 
-// ---------- панель праворуч: фото під курсором, автозбереження через 0,5 с після зміни
+// ---------- панель праворуч: фото під курсором, автозбереження через 0,5 с після зміни (нахил — 2 с)
 const DOCK_SAVE_DELAY = 500;
+const DOCK_ANGLE_SAVE_DELAY = 2000; // нахил підбирають поступово — не зберігаємо на кожному кроці
 const DOCK_HOVER_DELAY = 180;   // щоб курсор, який пролітає над плитками до панелі, не перемикав фото
 const dock = new ImageEditor($("#dock"), { pad: 18, onChange: dockSchedule });
 let dockTimer = null;
@@ -901,13 +895,18 @@ function dockStatus(text, kind = "") {
   el.className = "dock-status push " + kind;
 }
 
-function dockSchedule() {
+function dockSchedule(kind) {
   clearTimeout(dockTimer);
   dockTimer = null;
   if (!dock.dirty()) return dockStatus("");
   dockStatus("Є зміни…", "pending");
-  dockTimer = setTimeout(dockFlush, DOCK_SAVE_DELAY);
+  dockTimer = setTimeout(dockFlush, kind === "angle" ? DOCK_ANGLE_SAVE_DELAY : DOCK_SAVE_DELAY);
 }
+
+// Курсор над панеллю: стрілки ← → нахиляють фото, а не гортають папки.
+let overDock = false;
+$("#dock").addEventListener("mouseenter", () => (overDock = true));
+$("#dock").addEventListener("mouseleave", () => (overDock = false));
 
 // Зберігає відкладені зміни одразу; завершується, коли файл записано.
 async function dockFlush() {
@@ -968,7 +967,7 @@ thumbsBox.addEventListener("mouseover", (e) => {
 thumbsBox.addEventListener("mouseleave", () => clearTimeout(hoverTimer));
 
 document.addEventListener("keydown", (e) => {
-  if (modalOpen || busy || !$("#modal").hidden) return;
+  if (activeTab !== "gallery" || modalOpen || busy || !$("#modal").hidden) return;
   if (!(e.ctrlKey && (e.key === "z" || e.key === "я" || e.code === "KeyZ"))) return;
   if (e.target.closest && e.target.closest("input, select, textarea")) return;
   e.preventDefault();
@@ -982,8 +981,14 @@ $("#gallerySrc").addEventListener("change", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if (busy || !$("#modal").hidden || modalOpen || e.altKey || e.ctrlKey) return;
-  if (e.target.closest && e.target.closest("input, select, textarea")) return;
+  if (activeTab !== "gallery" || busy || !$("#modal").hidden || modalOpen || e.altKey || e.ctrlKey) return;
+  if (e.target.closest && e.target.closest("input, select, textarea, .nf-list")) return;
+  if (overDock) {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    if (!dock.drag) dock.nudgeAngle((e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 1 : 0.1));
+    return;
+  }
   const moves = { ArrowLeft: -1, ArrowRight: 1, Home: -Infinity, End: Infinity };
   if (!(e.key in moves) || !gallery.dirs.length) return;
   e.preventDefault();
@@ -1013,9 +1018,748 @@ async function galleryApply() {
   galleryShow(gallery.index); // файли зникли з активної директорії — перечитуємо
 }
 
-function packArchives() {
-  run("pack_archives");
+// ------------------------------------------------------------------ вкладки робочої зони
+let activeTab = "gallery";
+const tabLoaded = {};
+
+document.querySelectorAll(".ws-tab").forEach((btn) =>
+  btn.addEventListener("click", () => switchTab(btn.dataset.tab))
+);
+
+function switchTab(tab) {
+  if (tab === activeTab) return;
+  if (activeTab === "gallery") {
+    clearTimeout(hoverTimer);
+    overDock = false;
+    dockFlush();          // недозбережені правки панелі — одразу
+  }
+  activeTab = tab;
+  document.querySelectorAll(".ws-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  document.querySelectorAll(".ws-panel").forEach((p) => (p.hidden = p.dataset.panel !== tab));
+  try { localStorage.setItem("tab", tab); } catch (e) {}
+  loadTab(tab);
 }
+
+// Вміст вкладки читається при першому відкритті та при зміні Основної директорії.
+function loadTab(tab, force = false) {
+  if (!force && tabLoaded[tab]) return;
+  if (tab !== activeTab) {
+    tabLoaded[tab] = false;
+    return;
+  }
+  tabLoaded[tab] = true;
+  if (tab === "bad") badLoad();
+  else if (tab === "manual") manualLoadList();
+}
+
+// ------------------------------------------------------------------ буфер обміну
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (e) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.cssText = "position:fixed;opacity:0;left:-1000px";
+    document.body.append(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (err) {}
+    ta.remove();
+    return ok;
+  }
+}
+
+// ------------------------------------------------------------------ не знайдені (п.3)
+const nf = { items: [], index: -1, visited: new Set() };
+const nfList = $("#nfList");
+
+async function nfLoad() {
+  nf.items = [];
+  nf.index = -1;
+  nf.visited.clear();
+  if (state.base_exists) {
+    const res = await eel.not_found_items()();
+    if (res.ok) nf.items = res.items;
+  }
+  nf.index = nf.items.length ? 0 : -1;
+  nfRender();
+}
+
+async function nfGenerate() {
+  const res = await run("generate_not_found_list");
+  if (!res || !res.ok) return;
+  nf.items = res.items;
+  nf.index = nf.items.length ? 0 : -1;
+  nf.visited.clear();
+  nfRender();
+}
+
+function nfRender() {
+  const frag = document.createDocumentFragment();
+  nf.items.forEach((it, i) => {
+    const el = document.createElement("div");
+    el.className = "nf-item";
+    el.dataset.i = i;
+    el.textContent = it.code;
+    el.classList.toggle("active", i === nf.index);
+    el.classList.toggle("visited", nf.visited.has(it.code));
+    frag.append(el);
+  });
+  nfList.replaceChildren(frag);
+  if (!nf.items.length) {
+    nfList.innerHTML = `<div class="nf-empty">${state.base_exists ? "Список порожній — натисніть «Сформувати»" : "Виберіть Основну директорію"}</div>`;
+  }
+  $("#nfCount").textContent = nf.items.length ? `${nf.visited.size} / ${nf.items.length}` : "";
+  nfCurrent();
+}
+
+function nfCurrent() {
+  const it = nf.items[nf.index];
+  $("#nfCurrent").textContent = it ? it.code : "—";
+  $("#nfCurrent").title = it ? it.code : "";
+}
+
+function nfSelect(i, scroll = true) {
+  if (!nf.items.length) return;
+  nf.index = Math.max(0, Math.min(nf.items.length - 1, i));
+  nfList.querySelectorAll(".nf-item.active").forEach((el) => el.classList.remove("active"));
+  const el = nfList.querySelector(`.nf-item[data-i="${nf.index}"]`);
+  if (el) {
+    el.classList.add("active");
+    if (scroll) el.scrollIntoView({ block: "nearest" });
+  }
+  nfCurrent();
+}
+
+nfList.addEventListener("click", (e) => {
+  const el = e.target.closest(".nf-item");
+  if (el) nfSelect(Number(el.dataset.i), false);
+});
+
+nfList.addEventListener("keydown", (e) => {
+  const moves = { ArrowUp: -1, ArrowDown: 1, PageUp: -10, PageDown: 10, Home: -Infinity, End: Infinity };
+  if (e.key in moves) {
+    e.preventDefault();
+    nfSelect(nf.index + moves[e.key]);
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    nfSearch(e.shiftKey ? "name" : "brand");
+  }
+});
+
+// kind: "brand" — код + бренд, "name" — код + назва.
+async function nfSearch(kind) {
+  const it = nf.items[nf.index];
+  if (!it) return toast("Виберіть артикул у списку", "err");
+  const extra = kind === "brand" ? it.brand : it.name;
+  const copied = await copyText(it.code);
+  const res = await eel.open_search(it.code, extra)();
+  if (!res.ok) return toast(res.error, "err");
+  nf.visited.add(it.code);
+  const el = nfList.querySelector(`.nf-item[data-i="${nf.index}"]`);
+  if (el) el.classList.add("visited");
+  $("#nfCount").textContent = `${nf.visited.size} / ${nf.items.length}`;
+  setStatus("ok", `Пошук: ${it.code} ${extra || ""}` + (copied ? " · артикул у буфері обміну" : ""));
+  if (!copied) toast("Не вдалося скопіювати артикул у буфер обміну", "err");
+  if (!extra) toast(kind === "brand" ? "У цього артикулу немає бренду — шукаю лише за кодом" : "У цього артикулу немає назви — шукаю лише за кодом", "err");
+}
+
+// ------------------------------------------------------------------ сітка фото з плоскої папки
+// Спільна для вкладок «Брак» і «Ручна обкладинка»: мініатюри підвантажуються лише для видимих плиток.
+class FlatGrid {
+  constructor(container, { size = () => 90, onClick = null, emptyText = "" } = {}) {
+    Object.assign(this, { box: container, size, onClick, emptyText,
+      subdir: "", files: [], els: new Map(), queue: [], timer: null, loading: false, token: 0 });
+    this.observer = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        this.observer.unobserve(e.target);
+        this.queue.push(e.target);
+      }
+      if (this.queue.length && !this.timer) this.timer = setTimeout(() => this.flush(), 16);
+    }, { root: container, rootMargin: "300px 0px" });
+    container.addEventListener("click", (e) => {
+      const el = e.target.closest(".thumb");
+      if (el && !busy && this.onClick) this.onClick(el.dataset.file, el);
+    });
+  }
+
+  px() {
+    return pxBox(this.size());
+  }
+
+  key(file) {
+    return `flat:${this.subdir}/${file}@${this.px()}`;
+  }
+
+  empty(text) {
+    this.token++;
+    this.observer.disconnect();
+    this.queue.length = 0;
+    this.els.clear();
+    this.files = [];
+    this.box.innerHTML = `<div class="thumbs-empty">${text}</div>`;
+  }
+
+  show(subdir, files, keepScroll = false) {
+    const scroll = this.box.scrollTop;
+    this.empty("");
+    Object.assign(this, { subdir, files });
+    if (!files.length) return this.empty(this.emptyText || "У папці немає зображень");
+    const frag = document.createDocumentFragment();
+    for (const file of files) {
+      const el = document.createElement("div");
+      el.className = "thumb";
+      el.dataset.file = file;
+      el.title = file;
+      el.innerHTML = `<div class="pic"><img alt="" decoding="async" /></div><span class="cap"><b></b></span><span class="badge"></span>`;
+      el.querySelector(".cap b").textContent = file.replace(/\.[^.]+$/, "");
+      const url = thumbCache.get(this.key(file));
+      if (url) setThumb(el, url);
+      else this.observer.observe(el);
+      this.els.set(file, el);
+      frag.append(el);
+    }
+    this.box.replaceChildren(frag);
+    this.box.scrollTop = keepScroll ? scroll : 0;
+  }
+
+  async flush() {
+    this.timer = null;
+    if (this.loading) return;
+    this.loading = true;
+    try {
+      while (this.queue.length) {
+        const batch = this.queue.splice(0, THUMB_BATCH).filter((el) => el.isConnected);
+        if (!batch.length) continue;
+        const token = this.token, subdir = this.subdir, px = this.px();
+        const files = batch.map((el) => el.dataset.file);
+        const res = await eel.folder_thumbs(subdir, files, px)();
+        for (const file of files) if (file in res) cachePut(`flat:${subdir}/${file}@${px}`, res[file]);
+        if (token !== this.token) continue;
+        batch.forEach((el) => el.isConnected && setThumb(el, res[el.dataset.file]));
+      }
+    } finally {
+      this.loading = false;
+    }
+  }
+}
+
+// ------------------------------------------------------------------ вкладка «Брак → bad.txt»
+const badNames = new Set();   // назви з bad.txt (casefold)
+const badStem = (file) => file.replace(/\.[^.]+$/, "").toLowerCase();
+const badGrid = new FlatGrid($("#badThumbs"), {
+  size: () => Number($("#badSize").value) || 160,
+  onClick: badToggle,
+});
+
+function badApplySize() {
+  $("#badThumbs").style.setProperty("--t", ($("#badSize").value || 160) + "px");
+}
+
+async function badLoad() {
+  if (!state.base_exists) return badGrid.empty("Виберіть Основну директорію");
+  const src = $("#badSrc").value;
+  const [list, imgs] = await Promise.all([eel.bad_list()(), src ? eel.folder_images(src)() : null]);
+  badNames.clear();
+  if (list.ok) list.names.forEach((n) => badNames.add(n.toLowerCase()));
+  badCount();
+  if (!src) return badGrid.empty("Виберіть папку — тут з'являться фото");
+  if (!imgs.ok) return badGrid.empty(imgs.error);
+  badGrid.show(src, imgs.files);
+  badPaint();
+}
+
+function badPaint() {
+  let marked = 0;
+  badGrid.els.forEach((el, file) => {
+    const bad = badNames.has(badStem(file));
+    el.classList.toggle("bad", bad);
+    if (bad) marked++;
+  });
+  $("#badFiles").textContent = badGrid.files.length
+    ? `У папці: ${badGrid.files.length} фото, з них у bad.txt: ${marked}` : "";
+}
+
+function badCount() {
+  $("#badCount").textContent = `у bad.txt: ${badNames.size}`;
+}
+
+async function badToggle(file, el) {
+  if (el.classList.contains("pending")) return;
+  el.classList.add("pending");
+  try {
+    const res = await eel.bad_toggle(file)();
+    if (!res.ok) return toast(res.error, "err");
+    if (res.bad) badNames.add(badStem(file));
+    else badNames.delete(badStem(file));
+    badCount();
+    badPaint();
+    setStatus("ok", `${res.bad ? "Додано в" : "Прибрано з"} bad.txt: ${file.replace(/\.[^.]+$/, "")}`);
+  } finally {
+    el.classList.remove("pending");
+  }
+}
+
+$("#badSrc").addEventListener("change", (e) => {
+  e.target.blur();
+  badLoad();
+});
+$("#badSize").addEventListener("input", () => {
+  badApplySize();
+  if (badGrid.subdir) {
+    badGrid.show(badGrid.subdir, badGrid.files, true);
+    badPaint();
+  }
+});
+badApplySize();
+
+// ------------------------------------------------------------------ вкладка «Ручна обкладинка»
+// Фото ставиться на полотно 810×853: центр (cx, cy), розмір (w, h) у px полотна, нахил за годинниковою.
+const MANUAL_MIN = 8;          // мінімальний розмір фото, px полотна
+const MANUAL_HANDLE = 9;       // «вушко» рамки, CSS px
+const manual = {
+  mode: "standard",            // standard | shoes
+  child: false,
+  src: "", dst: "",
+  files: [], done: new Set(),
+  file: "", img: null, W: 0, H: 0,
+  cfg: null,                   // полотно, фон, параметри дитячого — з Python
+  bg: null,                    // Image фону взуття
+  place: null,                 // { cx, cy, w, h, angle }
+  k: 1,                        // CSS px на 1 px полотна
+  drag: null,
+  token: 0,
+  saving: false,
+};
+const manualStage = $("#manualStage");
+const manualCanvas = $("#manualCanvas");
+const manualGrid = new FlatGrid($("#manualThumbs"), { size: () => THUMB_BOX, onClick: (file) => manualOpen(file) });
+
+try {
+  manual.mode = localStorage.getItem("manualMode") === "shoes" ? "shoes" : "standard";
+  manual.child = localStorage.getItem("manualChild") === "1";
+} catch (e) {}
+$("#manualChild").checked = manual.child;
+
+function manualSyncControls() {
+  document.querySelectorAll("#manualMode .seg-btn").forEach((b) =>
+    b.classList.toggle("active", b.dataset.mode === manual.mode)
+  );
+  $("#manualChild").disabled = busy || manual.mode !== "shoes";
+  $("#manualChild").closest(".check").classList.toggle("off", manual.mode !== "shoes");
+}
+manualSyncControls();
+
+document.querySelectorAll("#manualMode .seg-btn").forEach((b) =>
+  b.addEventListener("click", () => {
+    if (manual.mode === b.dataset.mode) return;
+    manual.mode = b.dataset.mode;
+    try { localStorage.setItem("manualMode", manual.mode); } catch (e) {}
+    manualSyncControls();
+    manualFit();
+  })
+);
+$("#manualChild").addEventListener("change", (e) => {
+  manual.child = e.target.checked;
+  try { localStorage.setItem("manualChild", manual.child ? "1" : "0"); } catch (e2) {}
+  manualDraw();
+});
+
+async function manualLoadList(keepScroll = false) {
+  if (!state.base_exists) return manualGrid.empty("Виберіть Основну директорію");
+  manual.src = $("#manualSrc").value;
+  manual.dst = $("#manualDst").value;
+  if (!manual.src) return manualGrid.empty("Виберіть папку — тут з'являться фото");
+  const res = await eel.folder_images(manual.src, manual.dst)();
+  if (!res.ok) return manualGrid.empty(res.error);
+  manual.files = res.files;
+  manual.done = new Set(res.done);
+  manualGrid.show(manual.src, res.files, keepScroll);
+  manualPaintList();
+}
+
+function manualPaintList() {
+  manualGrid.els.forEach((el, file) => {
+    el.classList.toggle("main", file === manual.file);
+    el.classList.toggle("done", manual.done.has(file));
+  });
+  $("#manualFiles").textContent = manual.files.length
+    ? `${manual.files.length} фото, з обкладинкою: ${manual.files.filter((f) => manual.done.has(f)).length}` : "";
+}
+
+$("#manualSrc").addEventListener("change", (e) => {
+  e.target.blur();
+  manualClear();
+  manualLoadList();
+});
+$("#manualDst").addEventListener("change", (e) => {
+  e.target.blur();
+  manualLoadList(true);
+});
+
+function manualStatus(text, kind = "") {
+  const el = $("#manualStatus");
+  el.textContent = text;
+  el.className = "dock-status push " + kind;
+}
+
+function manualClear(text = "Клікніть фото зліва") {
+  manual.token++;
+  Object.assign(manual, { file: "", img: null, place: null, drag: null });
+  $("#manualName").textContent = "—";
+  $("#manualSize").textContent = "";
+  $("#manualLoading").textContent = text;
+  $("#manualLoading").hidden = false;
+  manualCanvas.width = manualCanvas.height = 0;
+  manualSetAngleInputs(0);
+  manualSyncWidth();
+  manualStatus("");
+}
+
+async function manualOpen(file) {
+  if (manual.saving) return;
+  const token = ++manual.token;
+  manual.file = file;
+  manualPaintList();
+  $("#manualName").textContent = file;
+  $("#manualName").title = file;
+  $("#manualLoading").textContent = "Завантаження…";
+  $("#manualLoading").hidden = false;
+  manualStatus("");
+  const box = Math.round(Math.max(manualStage.clientWidth, manualStage.clientHeight) * (window.devicePixelRatio || 1));
+  const res = await eel.manual_open(manual.src, file, box)();
+  if (token !== manual.token) return;
+  if (!res.ok) {
+    toast(res.error, "err");
+    return manualClear("Не вдалося відкрити");
+  }
+  const img = new Image();
+  img.src = res.url;
+  try { await img.decode(); } catch (e) {}
+  if (!manual.bg || manual.bgUrl !== res.background) {
+    const bg = new Image();
+    bg.src = res.background;
+    try { await bg.decode(); } catch (e) {}
+    manual.bg = bg;
+    manual.bgUrl = res.background;
+  }
+  if (token !== manual.token) return;
+  Object.assign(manual, { img, W: res.width, H: res.height, cfg: res });
+  $("#manualLoading").hidden = true;
+  manualFit();
+  manualStage.focus({ preventScroll: true });
+}
+
+// Початкове положення — як у відповідній автоматичній обкладинці.
+function manualFit() {
+  if (!manual.img) return;
+  const [CW, CH] = manual.cfg.canvas;
+  const { W, H } = manual;
+  let w, h, x, y;
+  if (manual.mode === "shoes") {
+    let s = CW / W;
+    if (s > 1) s = Math.min(s, 2.0);
+    w = Math.max(1, Math.floor(W * s));
+    h = Math.max(1, Math.floor(H * s));
+    x = Math.floor((CW - w) / 2);
+    y = Math.max(0, CH - manual.cfg.shoes_bottom - h);
+  } else {
+    let s = Math.min(780 / W, 835 / H);
+    if (s > 1) s = Math.min(s, 1.3);
+    w = Math.max(1, Math.floor(W * s));
+    h = Math.max(1, Math.floor(H * s));
+    x = Math.floor((CW - w) / 2);
+    y = Math.floor((CH - h) / 2);
+  }
+  manual.place = { cx: x + w / 2, cy: y + h / 2, w, h, angle: 0 };
+  manualSetAngleInputs(0);
+  manualDraw();
+}
+
+// Дитяче: готова обкладинка зменшується (як shrink_to_child у Python) — зсув і масштаб цього кроку.
+function manualChildBox() {
+  const [CW, CH] = manual.cfg.canvas;
+  if (!(manual.child && manual.mode === "shoes")) return { ox: 0, oy: 0, sx: 1, sy: 1 };
+  const s = manual.cfg.child.scale;
+  const w = Math.floor(CW * s), h = Math.floor(CH * s);
+  return { ox: Math.floor((CW - w) / 2), oy: Math.max(0, CH - manual.cfg.child.bottom - h), sx: w / CW, sy: h / CH };
+}
+
+function manualDraw() {
+  if (!manual.img || !manual.place) return;
+  manualSyncWidth();
+  const [CW, CH] = manual.cfg.canvas;
+  const pad = 18;
+  const sw = manualStage.clientWidth, sh = manualStage.clientHeight;
+  const k = Math.max(0.01, Math.min((sw - pad * 2) / CW, (sh - pad * 2) / CH));
+  manual.k = k;
+  const dpr = window.devicePixelRatio || 1;
+  manualCanvas.width = Math.round(CW * k * dpr);
+  manualCanvas.height = Math.round(CH * k * dpr);
+  Object.assign(manualCanvas.style, {
+    left: (sw - CW * k) / 2 + "px", top: (sh - CH * k) / 2 + "px", width: CW * k + "px", height: CH * k + "px",
+  });
+
+  const ctx = manualCanvas.getContext("2d");
+  ctx.setTransform(dpr * k, 0, 0, dpr * k, 0, 0);
+  ctx.imageSmoothingQuality = "high";
+  const [r, g, b] = manual.cfg.bg_color;
+  const flat = `rgb(${r},${g},${b})`;
+  const cb = manualChildBox();
+
+  ctx.fillStyle = flat;
+  ctx.fillRect(0, 0, CW, CH);
+  ctx.save();
+  ctx.translate(cb.ox, cb.oy);
+  ctx.scale(cb.sx, cb.sy);
+  ctx.beginPath();
+  ctx.rect(0, 0, CW, CH);
+  ctx.clip();
+  if (manual.mode === "shoes" && manual.bg) ctx.drawImage(manual.bg, 0, 0, CW, CH);
+  const p = manual.place;
+  ctx.save();
+  ctx.translate(p.cx, p.cy);
+  ctx.rotate((p.angle * Math.PI) / 180);
+  ctx.drawImage(manual.img, -p.w / 2, -p.h / 2, p.w, p.h);
+  ctx.restore();
+  ctx.restore();
+
+  // рамка з «вушками» — у координатах полотна, товщина в CSS px
+  const pts = manualHandles().map(([hx, hy]) => manualToCanvas(hx, hy));
+  const corner = (i) => pts[i];
+  ctx.save();
+  ctx.lineWidth = 1.5 / k;
+  ctx.strokeStyle = "rgba(124,108,255,0.95)";
+  ctx.setLineDash([6 / k, 4 / k]);
+  ctx.beginPath();
+  [0, 2, 4, 6].forEach((i, n) => (n ? ctx.lineTo(...corner(i)) : ctx.moveTo(...corner(i))));
+  ctx.closePath();
+  ctx.stroke();
+  ctx.setLineDash([]);
+  const hs = MANUAL_HANDLE / k;
+  pts.forEach(([x, y]) => {
+    ctx.fillStyle = "#fff";
+    ctx.strokeStyle = "rgba(124,108,255,1)";
+    ctx.fillRect(x - hs / 2, y - hs / 2, hs, hs);
+    ctx.strokeRect(x - hs / 2, y - hs / 2, hs, hs);
+  });
+  ctx.restore();
+
+  const scale = Math.round((p.w / manual.W) * 100);
+  $("#manualSize").textContent = `${manual.W}×${manual.H} → ${Math.round(p.w)}×${Math.round(p.h)} (${scale}%)`;
+}
+
+// «Вушка» по колу: nw, n, ne, e, se, s, sw, w — у локальних координатах фото (sx, sy ∈ {-1, 0, 1}).
+const MANUAL_DIRS = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]];
+function manualHandles() {
+  const p = manual.place;
+  return MANUAL_DIRS.map(([sx, sy]) => [(sx * p.w) / 2, (sy * p.h) / 2]);
+}
+
+// локальні (відносно центру фото, без нахилу) → полотно 810×853 (з урахуванням зменшення для дитячого)
+function manualToCanvas(lx, ly, place = manual.place) {
+  const a = (place.angle * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  const ix = place.cx + lx * c - ly * s, iy = place.cy + lx * s + ly * c;
+  const cb = manualChildBox();
+  return [cb.ox + ix * cb.sx, cb.oy + iy * cb.sy];
+}
+
+// курсор → точка «внутрішнього» полотна (до зменшення для дитячого)
+function manualPointer(e) {
+  const r = manualCanvas.getBoundingClientRect();
+  const cb = manualChildBox();
+  const x = (e.clientX - r.left) / manual.k, y = (e.clientY - r.top) / manual.k;
+  return [(x - cb.ox) / cb.sx, (y - cb.oy) / cb.sy];
+}
+
+function manualLocal(ix, iy, place = manual.place) {
+  const a = (place.angle * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  const dx = ix - place.cx, dy = iy - place.cy;
+  return [dx * c + dy * s, -dx * s + dy * c];
+}
+
+function manualHit(e) {
+  const [ix, iy] = manualPointer(e);
+  const [lx, ly] = manualLocal(ix, iy);
+  const cb = manualChildBox();
+  const tol = MANUAL_HANDLE / (manual.k * cb.sx);
+  const p = manual.place;
+  for (const [sx, sy] of MANUAL_DIRS) {
+    if (Math.abs(lx - (sx * p.w) / 2) <= tol && Math.abs(ly - (sy * p.h) / 2) <= tol) return { sx, sy };
+  }
+  return null;
+}
+
+const MANUAL_CURSORS = ["nwse-resize", "ns-resize", "nesw-resize", "ew-resize"];
+function manualCursor(hit) {
+  if (!hit) return "move";
+  // напрямок «вушка» з урахуванням нахилу → один з 4 курсорів
+  const deg = (Math.atan2(hit.sy, hit.sx) * 180) / Math.PI + manual.place.angle;
+  const idx = ((Math.round(deg / 45) % 4) + 4) % 4;   // 0: e/w, 1: se/nw, 2: s/n, 3: sw/ne
+  return [MANUAL_CURSORS[3], MANUAL_CURSORS[0], MANUAL_CURSORS[1], MANUAL_CURSORS[2]][idx];
+}
+
+manualStage.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || !manual.img || manual.saving) return;
+  manualStage.focus({ preventScroll: true });
+  const hit = manualHit(e);
+  manual.drag = { hit, start: { ...manual.place }, p0: manualPointer(e) };
+  manualStage.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+
+manualStage.addEventListener("pointermove", (e) => {
+  if (!manual.img) return;
+  const d = manual.drag;
+  if (!d) {
+    manualStage.style.cursor = manualCursor(manualHit(e));
+    return;
+  }
+  const s0 = d.start;
+  const [ix, iy] = manualPointer(e);
+  if (!d.hit) {
+    manual.place = { ...s0, cx: s0.cx + ix - d.p0[0], cy: s0.cy + iy - d.p0[1] };
+    return manualDraw();
+  }
+  const { sx, sy } = d.hit;
+  const [lx, ly] = manualLocal(ix, iy, s0);
+  let w = s0.w, h = s0.h;
+  if (sx && sy && !e.shiftKey) {
+    // кут — пропорційно: проєкція на діагональ
+    const f = ((sx * lx + s0.w / 2) * s0.w + (sy * ly + s0.h / 2) * s0.h) / (s0.w * s0.w + s0.h * s0.h);
+    const fMin = Math.max(MANUAL_MIN / s0.w, MANUAL_MIN / s0.h);
+    w = s0.w * Math.max(fMin, f);
+    h = s0.h * Math.max(fMin, f);
+  } else {
+    if (sx) w = Math.max(MANUAL_MIN, sx * lx + s0.w / 2);
+    if (sy) h = Math.max(MANUAL_MIN, sy * ly + s0.h / 2);
+  }
+  // протилежна сторона / кут лишається на місці
+  const clx = (sx * (w - s0.w)) / 2, cly = (sy * (h - s0.h)) / 2;
+  const a = (s0.angle * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  manual.place = { ...s0, w, h, cx: s0.cx + clx * c - cly * s, cy: s0.cy + clx * s + cly * c };
+  manualDraw();
+});
+
+const manualDragEnd = () => (manual.drag = null);
+manualStage.addEventListener("pointerup", manualDragEnd);
+manualStage.addEventListener("pointercancel", manualDragEnd);
+
+function manualScale(f) {
+  if (!manual.place) return;
+  const p = manual.place;
+  const fMin = Math.max(MANUAL_MIN / p.w, MANUAL_MIN / p.h);
+  f = Math.max(fMin, f);
+  manual.place = { ...p, w: p.w * f, h: p.h * f };
+  manualDraw();
+}
+
+manualStage.addEventListener("wheel", (e) => {
+  if (!manual.img || manual.drag) return;
+  e.preventDefault();
+  manualScale(Math.pow(1.0015, -e.deltaY * (e.shiftKey ? 3 : 1)));
+}, { passive: false });
+
+// Повзунок «Довжина»: ширина фото в px полотна, висота — пропорційно.
+function manualSyncWidth() {
+  const w = Math.round(manual.place ? manual.place.w : 810);
+  const num = $("#manualWidthNum");
+  if (document.activeElement !== num) num.value = w;
+  $("#manualWidth").value = w;
+}
+
+function manualSetWidth(v) {
+  const p = manual.place;
+  v = Number(v);
+  if (!p || !(v > 0)) return;
+  manualScale(v / p.w);
+}
+
+$("#manualWidth").addEventListener("input", (e) => manualSetWidth(e.target.value));
+$("#manualWidth").addEventListener("dblclick", () => manual.img && manualFit());
+$("#manualWidthNum").addEventListener("input", (e) => manualSetWidth(e.target.value));
+$("#manualWidthNum").addEventListener("change", () => manualSyncWidth());
+
+function manualSetAngleInputs(v) {
+  $("#manualAngle").value = v;
+  $("#manualAngleNum").value = v;
+}
+
+function manualSetAngle(v) {
+  if (!manual.place) return manualSetAngleInputs(0);
+  v = Math.max(-45, Math.min(45, Number(v) || 0));
+  manual.place = { ...manual.place, angle: Math.round(v * 10) / 10 };
+  manualDraw();
+}
+
+$("#manualAngle").addEventListener("input", (e) => {
+  $("#manualAngleNum").value = e.target.value;
+  manualSetAngle(e.target.value);
+});
+$("#manualAngle").addEventListener("dblclick", () => {
+  manualSetAngleInputs(0);
+  manualSetAngle(0);
+});
+$("#manualAngleNum").addEventListener("input", (e) => {
+  $("#manualAngle").value = e.target.value;
+  manualSetAngle(e.target.value);
+});
+
+new ResizeObserver(() => manual.img && manualDraw()).observe(manualStage);
+
+async function manualSave(next) {
+  if (!manual.img || manual.saving || busy) return;
+  if (!manual.dst) return toast("Виберіть папку «в»", "err");
+  const file = manual.file;
+  manual.saving = true;
+  manualStatus("Збереження…", "pending");
+  try {
+    const res = await eel.manual_save(manual.src, file, manual.dst, manual.mode,
+      manual.child && manual.mode === "shoes", manual.place)();
+    if (!res.ok) {
+      manualStatus("Помилка", "err");
+      return toast(res.error, "err");
+    }
+    manualStatus("Збережено", "ok");
+    setStatus("ok", res.message);
+    toast(res.message);
+    manual.done.add(file);
+    manualPaintList();
+  } finally {
+    manual.saving = false;
+  }
+  if (next) {
+    const i = manual.files.indexOf(file);
+    if (i >= 0 && i < manual.files.length - 1) {
+      const nextFile = manual.files[i + 1];
+      const el = manualGrid.els.get(nextFile);
+      if (el) el.scrollIntoView({ block: "nearest" });
+      manualOpen(nextFile);
+    } else toast("Це було останнє фото в папці");
+  }
+}
+
+document.addEventListener("keydown", (e) => {
+  if (activeTab !== "manual" || busy || !$("#modal").hidden || e.altKey || e.ctrlKey || !manual.place) return;
+  if (e.target.closest && e.target.closest("input, select, textarea, .nf-list")) return;
+  const big = e.shiftKey;
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    e.preventDefault();
+    const v = manual.place.angle + (e.key === "ArrowLeft" ? -1 : 1) * (big ? 1 : 0.1);
+    const clamped = Math.max(-45, Math.min(45, Math.round(v * 10) / 10));
+    manualSetAngleInputs(clamped);
+    manualSetAngle(clamped);
+  } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+    e.preventDefault();
+    const f = big ? 1.05 : 1.01;
+    manualScale(e.key === "ArrowUp" ? f : 1 / f);
+  } else if (e.key === "Enter" && !e.target.closest("button")) {
+    e.preventDefault();
+    manualSave(false);
+  }
+});
 
 // ------------------------------------------------------------------ старт
 (async () => {
@@ -1024,5 +1768,8 @@ function packArchives() {
   let local = null;
   try { local = localStorage.getItem("theme"); } catch (e) {}
   if (saved && !local) applyTheme(saved);
+  let tab = null;
+  try { tab = localStorage.getItem("tab"); } catch (e) {}
+  if (tab && document.querySelector(`.ws-tab[data-tab="${tab}"]`)) switchTab(tab);
   requestAnimationFrame(() => document.documentElement.classList.remove("preload"));
 })();

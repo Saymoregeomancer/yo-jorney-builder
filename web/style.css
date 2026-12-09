@@ -165,7 +165,7 @@ h2 { margin: 0; font-size: 14px; font-weight: 650; }
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: minmax(260px, 300px) minmax(480px, 1fr) minmax(400px, 520px) minmax(360px, 1fr);
+    grid-template-columns: minmax(260px, 300px) minmax(460px, 1fr) minmax(776px, 1.6fr);
     grid-template-rows: minmax(0, 1fr);
     gap: 16px;
     padding: 0 22px;
@@ -183,13 +183,61 @@ h2 { margin: 0; font-size: 14px; font-weight: 650; }
     margin: 0 -4px;
 }
 
+/* ---------- робоча зона з вкладками ---------- */
+.workspace {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    min-height: 0;
+    padding-top: 8px;
+}
+.ws-tabs {
+    display: flex;
+    gap: 4px;
+    padding: 4px;
+    align-self: flex-start;
+    max-width: 100%;
+    overflow-x: auto;
+    border-radius: 14px;
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    box-shadow: var(--shadow);
+    backdrop-filter: blur(14px);
+}
+.ws-tab {
+    height: 32px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    border-radius: 10px;
+}
+.ws-tab:hover:not(.active) { background: var(--field-hover); color: var(--text); }
+.ws-tab.active {
+    color: #fff;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    box-shadow: 0 4px 12px var(--glow-a);
+}
+.ws-panel {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(400px, 520px) minmax(360px, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: 16px;
+}
+.ws-panel[hidden] { display: none; }
+.span-col { grid-column: 1 / -1; overflow: hidden; }
+
 @media (max-width: 1600px) {
-    .layout { grid-template-columns: minmax(260px, 310px) 1fr; grid-template-rows: none; overflow: auto; }
+    .layout { grid-template-columns: minmax(260px, 310px) 1fr; grid-template-rows: none; grid-auto-rows: max-content; overflow: auto; }
     .column { overflow: visible; }
-    .gallery-col, .dock-col { height: 680px; }
+    .workspace { grid-column: 1 / -1; height: 760px; }
 }
 @media (max-width: 1100px) {
-    .gallery-col, .dock-col { grid-column: 1 / -1; }
+    .workspace { height: auto; }
+    .ws-panel { grid-template-columns: 1fr; grid-template-rows: none; }
+    .gallery-col, .dock-col, .span-col { height: 680px; }
 }
 @media (max-width: 860px) {
     .layout { grid-template-columns: 1fr; }
@@ -922,6 +970,7 @@ body.busy .progress-fill { animation: flow 1.4s linear infinite; }
     box-shadow: none;
 }
 .editor-angle input[type="number"] { width: 76px; height: 32px; }
+.editor-angle.grow > span:first-child { min-width: 62px; }
 
 /* ---------- панель редагування праворуч ---------- */
 .dock-col { overflow: hidden; }
@@ -956,3 +1005,122 @@ body.busy .progress-fill { animation: flow 1.4s linear infinite; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--field-border); border-radius: 10px; border: 2px solid var(--bg); }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* ---------- пакування: дві кнопки ---------- */
+.pack-buttons { display: flex; flex-direction: column; gap: 8px; }
+.pack-btn {
+    width: 100%;
+    height: auto;
+    padding: 9px 12px;
+    justify-content: flex-start;
+    gap: 10px;
+    border-radius: 12px;
+}
+.pack-btn .pack-ico { font-size: 18px; }
+.pack-text { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; text-align: left; }
+.pack-text span {
+    max-width: 100%;
+    font: 500 11px Consolas, "Cascadia Mono", monospace;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* ---------- не знайдені ---------- */
+.nf-count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.nf-body { display: grid; grid-template-columns: 1fr 170px; gap: 10px; }
+.nf-list {
+    height: 196px;
+    overflow-y: auto;
+    padding: 4px;
+    border-radius: 10px;
+    background: var(--field);
+    border: 1px solid var(--field-border);
+    font: 600 12.5px Consolas, "Cascadia Mono", monospace;
+    outline: none;
+}
+.nf-list:focus { border-color: var(--accent); }
+.nf-item {
+    padding: 3px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    user-select: none;
+}
+.nf-item:hover { background: var(--field-hover); }
+.nf-item.visited { color: var(--muted); }
+.nf-item.visited::after { content: "  ✓"; color: var(--ok); }
+.nf-item.active {
+    color: var(--text);
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+    box-shadow: inset 3px 0 0 var(--accent);
+}
+.nf-empty { padding: 10px; color: var(--muted); font: 500 12px/1.4 "Segoe UI", system-ui, sans-serif; }
+.nf-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.nf-current {
+    padding: 8px 10px;
+    border-radius: 10px;
+    border: 1px dashed var(--field-border);
+    text-align: center;
+    font: 700 14px Consolas, "Cascadia Mono", monospace;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ---------- перемикачі / галочка ---------- */
+.seg {
+    display: inline-flex;
+    padding: 3px;
+    gap: 2px;
+    border-radius: 11px;
+    background: var(--field);
+    border: 1px solid var(--field-border);
+}
+.seg-btn { height: 30px; padding: 0 14px; border: none; background: transparent; color: var(--muted); border-radius: 8px; }
+.seg-btn.active { color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+.check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; user-select: none; font-size: 12.5px; padding: 0 4px; }
+.check input { width: 16px; height: 16px; padding: 0; accent-color: var(--accent); box-shadow: none; }
+.check.off { opacity: 0.45; cursor: not-allowed; }
+.size-ctl { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.size-ctl input {
+    width: 110px;
+    height: auto;
+    padding: 0;
+    border: none;
+    background: transparent;
+    accent-color: var(--accent);
+    box-shadow: none;
+}
+.manual-dirs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+/* ---------- великі мініатюри (брак) ---------- */
+.thumbs.big {
+    --t: 160px;
+    grid-template-columns: repeat(auto-fill, minmax(calc(var(--t) + 6px), 1fr));
+    grid-auto-rows: calc(var(--t) + 26px);
+}
+.thumbs.big .thumb { width: calc(var(--t) + 6px); height: calc(var(--t) + 26px); }
+.thumbs.big .thumb .pic { width: var(--t); height: var(--t); }
+.thumbs.big .thumb img { max-width: var(--t); max-height: var(--t); }
+.thumbs.big .thumb:not(.ready)::before { inset: 8px 8px 26px; }
+
+.thumb.bad::after {
+    border-color: var(--err);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--err) 25%, transparent), 0 6px 16px color-mix(in srgb, var(--err) 25%, transparent);
+}
+.thumb.bad img { filter: grayscale(0.5); opacity: 0.6; }
+.thumb.bad .badge { display: grid; background: var(--err); animation: pop 0.25s cubic-bezier(0.5, 1.6, 0.4, 0.8); }
+.thumb.bad .badge::before { content: "✕"; }
+.thumb.bad .cap b { color: var(--err); }
+.thumb.pending { opacity: 0.6; pointer-events: none; }
+.thumb.done .cap b::before { content: "✓ "; color: var(--ok); }
+.sw.bad { border-color: var(--err); }
+.sw.done { border-color: var(--ok); }
+
+/* ---------- ручна обкладинка ---------- */
+.manual-stage { outline: none; touch-action: none; }
+.manual-stage:focus-visible { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent); }
+.manual-stage canvas { box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); }

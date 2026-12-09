@@ -3,17 +3,16 @@ import base64
 import functools
 import io
 import itertools
-import json
-import math
 import os
-import random
 import threading
 import shutil
 import sys
 import tempfile
 import traceback
+import urllib.parse
+import webbrowser
 import zipfile
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -25,9 +24,15 @@ from collections import OrderedDict
 from PIL import Image, ImageOps
 
 import app_paths as ap
-from download import download_image, generate_params, normalize_filename, req, search_in_data
 from img_processor import (
+    BG_COLOR,
+    CANVAS_SIZE,
+    CHILD_BOTTOM_MARGIN,
+    CHILD_SCALE,
     DEFAULT_MAX_ANGLE,
+    SHOES_BOTTOM_MARGIN,
+    _save_jpg,
+    shrink_to_child,
     create_child_shoes_cover,
     create_cover_other,
     create_cover_with_background,
@@ -199,7 +204,7 @@ def list_subdirs():
 
 @eel.expose
 def save_settings(values):
-    ap.save_config(**{k: v for k, v in values.items() if k in ("api_key", "region", "proxy", "theme")})
+    ap.save_config(**{k: v for k, v in values.items() if k in ("theme",)})
     return True
 
 
@@ -220,7 +225,8 @@ def choose_base_dir():
 @operation
 def choose_excel():
     config = ap.load_config()
-    start = config["excel_path"] or config["base_dir"]
+    base = config["base_dir"]
+    start = base if base and os.path.isdir(base) else config["excel_path"]   # вибрана Основна — діалог одразу в ній
     path = _run_dialog(
         filedialog.askopenfilename,
         **_dialog_kwargs(start, filetypes=[("Excel", "*.xlsx *.xlsm"), ("Усі файли", "*.*")]),
@@ -253,141 +259,81 @@ def _choose_images(subdir, title):
     return [os.path.normpath(p) for p in paths] if paths else []
 
 
-# ------------------------------------------------------------------ Step 3: завантаження
-SEARCH_CHUNK = 100       # артикулів в одному запиті до serper.dev
-DOWNLOAD_WORKERS = 16    # паралельних завантажень фото
-
-def _find_bot_dir(base):
-    """Папка «бот» (або «bot») в Основній директорії, регістр не важливий."""
-    names = {ap.BOT_DIR.casefold(), "bot"}
-    for entry in os.scandir(base):
-        if entry.is_dir() and entry.name.strip().casefold() in names:
-            return entry.path
-    return None
+# ------------------------------------------------------------------ не знайдені
+NOT_FOUND_SEP = " | "
 
 
-@eel.expose
-@operation
-def download_images(api_key, region):
-    base = require_base()
-    excel = require_excel()
-    if not api_key:
-        raise UserError("Вкажіть API ключ serper.dev.")
-    ap.save_config(api_key=api_key, region=region)
-    proxy = ap.load_config()["proxy"] or None
-    region = region or None
+def _stems(folder):
+    """Назви зображень у папці (рекурсивно, без розширення, регістр не важливий)."""
+    return {p.stem.casefold() for p in Path(folder).rglob("*")
+            if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS}
 
-    Progress.set(1, "Читаю Excel...")
-    images_root = ensure_dir(os.path.join(base, ap.DOWNLOADED_DIR))
 
+def _parse_not_found(lines):
+    """Рядок «код | назва | бренд» (або старий формат — лише код) → dict."""
     items = []
-    for row in read_excel_rows(excel, "Шаблон"):
+    for line in lines:
+        parts = [p.strip() for p in line.split("|")]
+        parts += [""] * (3 - len(parts))
+        if parts[0]:
+            items.append({"code": parts[0], "name": parts[1], "brand": parts[2]})
+    return items
+
+
+def _template_rows():
+    """Рядки аркуша «Шаблон» → (код A, назва C, бренд J)."""
+    for row in read_excel_rows(require_excel(), "Шаблон"):
+        row = list(row) + [None] * (10 - len(row))
         code = cell_text(row[0])
-        if not code:
-            continue
-        items.append({
-            "code": code,
-            "name": cell_text(row[2]),
-            "prod_type": cell_text(row[5]),
-            "prod_gender": cell_text(row[7]),
-            "prod_brand": cell_text(row[9]),
-        })
-    if not items:
-        raise UserError("На листі 'Шаблон' немає артикулів.")
-
-    bot_dir = _find_bot_dir(base)
-    skipped = 0
-    if bot_dir:
-        in_bot = {e.name.strip().casefold() for e in os.scandir(bot_dir) if e.is_dir()}
-        before = len(items)
-        items = [it for it in items if it["code"].casefold() not in in_bot]
-        skipped = before - len(items)
-    if not items:
-        raise UserError(f"Усі артикули вже є в папці «{ap.BOT_DIR}», парсити нічого.")
-
-    # 1) Пошук: API відповідає швидко, збираємо всі посилання на фото.
-    search = Progress(math.ceil(len(items) / SEARCH_CHUNK), start=3, end=15)
-    by_code = {it["code"]: it for it in items}
-    jobs, errors = [], 0
-    for i in range(0, len(items), SEARCH_CHUNK):
-        chunk = items[i:i + SEARCH_CHUNK]
-        search.step(f"Пошук фото: {min(i + SEARCH_CHUNK, len(items))} з {len(items)}")
-        resp_data = json.loads(req(generate_params(chunk, region), api_key))
-        for item in resp_data:
-            try:
-                code = item["searchParameters"]["q"].split(" ")[0]
-                descr = by_code.get(code) or search_in_data(code, items) or {}
-                target = os.path.join(images_root, code)
-                for img in item.get("images", []):
-                    w, h = img["imageWidth"], img["imageHeight"]
-                    if w < 351 and h < 351:
-                        continue
-                    uid = f"{random.randint(0, 999):03d}"
-                    name = (f"{img['position']}___{code}___{w}x{h}__{descr.get('prod_type')}"
-                            f"__{descr.get('prod_brand')}__{region}__{uid}")
-                    jobs.append((code, img["imageUrl"], target, name))
-            except Exception as e:
-                errors += 1
-                print(f"Помилка для {item.get('searchParameters')}: {e}")
-
-    # 2) Завантаження паралельно. Потоки качають, а головний greenlet Eel лише
-    #    чекає з короткими паузами, щоб інтерфейс і прогрес не зависали.
-    progress = Progress(len(jobs), start=15, end=99)
-    downloaded = 0
-    with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
-        pending = {pool.submit(download_image, url, target, name, proxy): code
-                   for code, url, target, name in jobs}
-        while pending:
-            done, _ = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
-            for future in done:
-                code = pending.pop(future)
-                try:
-                    if future.result():
-                        downloaded += 1
-                except Exception as e:
-                    errors += 1
-                    print(f"Помилка завантаження для {code}: {e}")
-                progress.step(f"Завантажено {progress.done + 1} з {len(jobs)} ({code})")
-            eel.sleep(0)
-
-    progress.finish("Готово")
-    msg = f"Завантажено {downloaded} зображень для {len(items)} артикулів"
-    if skipped:
-        msg += f", пропущено (є в «{ap.BOT_DIR}»): {skipped}"
-    elif not bot_dir:
-        msg += f". Папку «{ap.BOT_DIR}» не знайдено, парсились усі артикули"
-    if errors:
-        msg += f", помилок: {errors}"
-    return {"message": msg}
-
-
-# ------------------------------------------------------------------ списки / формат
-def _image_names(root_dir):
-    """Назви зображень у папці (рекурсивно). З 'pos___CODE___...' береться CODE."""
-    result = set()
-    for path in Path(root_dir).rglob("*"):
-        if not path.is_file() or path.suffix.lower() not in IMAGE_EXTENSIONS:
-            continue
-        name = path.stem
-        if "___" in name:
-            name = name.split("___")[1]
-        result.add(name)
-    return result
+        if code:
+            yield code, cell_text(row[2]), cell_text(row[9])
 
 
 @eel.expose
 @operation
-def generate_not_found_list(subdir):
+def generate_not_found_list():
+    """Артикули з «Шаблон», яких немає в obc_src → not_found.txt: «A | C | J» (код | назва | бренд)."""
     base = require_base()
-    folder = _resolve_subdir(subdir)
-    codes = [cell_text(r[0]) for r in read_excel_rows(require_excel(), "Шаблон")]
-    found = _image_names(folder)
-    not_found = [c for c in codes if c and c not in found]
-    out = os.path.join(base, ap.NOT_FOUND_TXT)
-    write_lines(out, not_found)
-    return {"message": f"Не знайдено {len(not_found)} з {len([c for c in codes if c])}. Список: {ap.NOT_FOUND_TXT}"}
+    found = _stems(ensure_dir(os.path.join(base, ap.OBC_SRC_DIR)))
+    rows, total = [], 0
+    for code, name, brand in _template_rows():
+        total += 1
+        if code.casefold() not in found:
+            rows.append(NOT_FOUND_SEP.join((code, name, brand)))
+    write_lines(os.path.join(base, ap.NOT_FOUND_TXT), rows)
+    return {"message": f"Не знайдено в {ap.OBC_SRC_DIR}: {len(rows)} з {total}. Список: {ap.NOT_FOUND_TXT}",
+            "items": _parse_not_found(rows)}
 
 
+@eel.expose
+@operation
+def not_found_items():
+    path = base_sub(ap.NOT_FOUND_TXT)
+    items = _parse_not_found(read_lines(path)) if os.path.isfile(path) else []
+    # Старий формат (лише артикул): назву й бренд добираємо з Excel.
+    if any(not it["name"] and not it["brand"] for it in items):
+        try:
+            info = {code.casefold(): (name, brand) for code, name, brand in _template_rows()}
+        except Exception:
+            info = {}
+        for it in items:
+            if not it["name"] and not it["brand"]:
+                it["name"], it["brand"] = info.get(it["code"].casefold(), ("", ""))
+    return {"items": items}
+
+
+@eel.expose
+@operation
+def open_search(code, extra):
+    """Пошук картинок «код + extra» у DuckDuckGo і Google в основному браузері."""
+    q = urllib.parse.quote_plus(" ".join(p for p in (str(code).strip(), str(extra or "").strip()) if p))
+    if not q:
+        raise UserError("Порожній запит.")
+    webbrowser.open_new_tab(f"https://duckduckgo.com/?ia=images&origin=funnel_home_website&t=h_&q={q}&iax=images")
+    webbrowser.open_new_tab(f"https://www.google.com/search?tbm=isch&q={q}")
+
+
+# ------------------------------------------------------------------ формат
 @eel.expose
 @operation
 def change_ext(subdir):
@@ -419,106 +365,7 @@ def change_ext(subdir):
     return {"message": f"Сконвертовано у JPG: {converted}" + (f", помилок: {failed}" if failed else "")}
 
 
-@eel.expose
-@operation
-def rename(subdir):
-    folder = _resolve_subdir(subdir)
-    renamed = 0
-    for file in Path(folder).iterdir():
-        if not file.is_file() or "___" not in file.stem:
-            continue
-        new_path = file.with_name(file.stem.split("___")[1] + file.suffix)
-        try:
-            file.rename(new_path)
-            renamed += 1
-        except Exception as e:
-            print(f"✗ {file.name}: {e}")
-    return {"message": f"Перейменовано файлів: {renamed}"}
-
-
-@eel.expose
-@operation
-def rename_bot(subdir):
-    """«КОД-щось-1.jpg» → «КОД-щось.jpg»: відкидається останній фрагмент після «-»."""
-    folder = _resolve_subdir(subdir)
-    renamed, skipped = 0, 0
-    for file in Path(folder).iterdir():
-        if not file.is_file() or file.suffix.lower() not in IMAGE_EXTENSIONS or "-" not in file.stem:
-            continue
-        new_stem = "-".join(file.stem.split("-")[:-1])
-        new_path = file.with_name(new_stem + file.suffix)
-        if not new_stem or new_path.exists():
-            skipped += 1
-            continue
-        try:
-            file.rename(new_path)
-            renamed += 1
-        except Exception as e:
-            skipped += 1
-            print(f"✗ {file.name}: {e}")
-    msg = f"Перейменовано файлів: {renamed}"
-    if skipped:
-        msg += f". Пропущено (така назва вже існує або помилка): {skipped}"
-    return {"message": msg}
-
-
-@eel.expose
-@operation
-def underscores_to_dashes(subdir):
-    """«КОД_назва__1.jpg» → «КОД-назва-1.jpg»: назва ділиться по «_» і з'єднується через «-». Рекурсивно."""
-    folder = _resolve_subdir(subdir)
-    files = [p for p in Path(folder).rglob("*") if p.is_file() and "_" in p.stem]
-    renamed, skipped = 0, 0
-    for file in files:
-        new_stem = "-".join(part for part in file.stem.split("_") if part)
-        new_path = file.with_name(new_stem + file.suffix)
-        if not new_stem or new_path == file:
-            continue
-        if new_path.exists():
-            skipped += 1
-            continue
-        try:
-            file.rename(new_path)
-            renamed += 1
-        except Exception as e:
-            skipped += 1
-            print(f"✗ {file}: {e}")
-    msg = f"Перейменовано файлів: {renamed}"
-    if skipped:
-        msg += f". Пропущено (така назва вже існує або помилка): {skipped}"
-    return {"message": msg}
-
-
-# ------------------------------------------------------------------ Step 4: групування, дзеркало
-@eel.expose
-@operation
-def choose_group_dir():
-    path = _run_dialog(filedialog.askdirectory, **_dialog_kwargs(base_sub(ap.DOWNLOADED_DIR)))
-    return {"path": os.path.normpath(path)} if path else {"cancelled": True}
-
-
-@eel.expose
-@operation
-def group_images(path):
-    if not path or not os.path.isdir(path):
-        raise UserError("Виберіть папку для групування.")
-    input_path = Path(path)
-    files = sorted(f for f in input_path.iterdir() if f.is_file())
-    if not files:
-        raise UserError("У папці немає файлів.")
-
-    group_count = math.ceil(len(files) / 3)
-    progress = Progress(group_count)
-    for i in range(group_count):
-        group_folder = input_path / f"group_{i + 1}"
-        group_folder.mkdir(exist_ok=True)
-        for file in files[i * 3:(i + 1) * 3]:
-            file.rename(group_folder / file.name)
-        progress.step()
-    progress.finish()
-    return {"message": f"Створено груп: {group_count}"}
-
-
+# ------------------------------------------------------------------ дзеркало, взуття, брак
 @eel.expose
 @operation
 def mirroring():
@@ -792,15 +639,11 @@ def _render_thumb(path, box):
     return url
 
 
-@eel.expose
-def gallery_thumbs(source, name, files, box):
+def _thumbs(folder, files, box):
     """Мініатюри пачкою: {файл: data URL | None}. box — розмір у пікселях (з урахуванням DPI)."""
-    try:
-        folder = os.path.join(_gallery_root(source), name)
-    except UserError:
-        return {}
     box = max(32, min(int(box), 800))
-    futures = {f: _thumb_pool.submit(_render_thumb, os.path.join(folder, f), box) for f in files}
+    futures = {f: _thumb_pool.submit(_render_thumb, os.path.join(folder, os.path.basename(f)), box)
+               for f in files}
     # потоки рендерять, головний greenlet Eel не блокується
     while not all(fut.done() for fut in futures.values()):
         eel.sleep(0.01)
@@ -812,6 +655,15 @@ def gallery_thumbs(source, name, files, box):
             print(f"✗ мініатюра {f}: {e}")
             result[f] = None
     return result
+
+
+@eel.expose
+def gallery_thumbs(source, name, files, box):
+    try:
+        folder = os.path.join(_gallery_root(source), name)
+    except UserError:
+        return {}
+    return _thumbs(folder, files, box)
 
 
 # ---------- редактор фото (обрізка / нахил) — перезаписує оригінал з тією ж назвою
@@ -1003,6 +855,144 @@ def gallery_apply(source, selection):
     return {"message": msg, "done": sorted(done_dirs), "failed": failed}
 
 
+# ------------------------------------------------------------------ плоска папка з фото (брак, ручні обкладинки)
+@eel.expose
+@operation
+def folder_images(subdir, covers_dir=""):
+    """Зображення безпосередньо в підпапці Основної. covers_dir — позначити ті, для яких уже є обкладинка."""
+    folder = _resolve_subdir(subdir)
+    files = sorted((os.path.basename(p) for p in list_images(folder)), key=str.lower)
+    done = []
+    if covers_dir:
+        try:
+            have = {Path(p).stem.casefold() for p in list_images(_resolve_subdir(covers_dir))}
+            done = [f for f in files if Path(f).stem.casefold() in have]
+        except UserError:
+            pass
+    return {"files": files, "done": done}
+
+
+@eel.expose
+def folder_thumbs(subdir, files, box):
+    try:
+        folder = _resolve_subdir(subdir)
+    except UserError:
+        return {}
+    return _thumbs(folder, files, box)
+
+
+# ---------- брак: клік по фото → його назва (без розширення) в bad.txt
+def _bad_path():
+    return base_sub(ap.BAD_TXT)
+
+
+@eel.expose
+@operation
+def bad_list():
+    path = _bad_path()
+    return {"names": read_lines(path) if os.path.isfile(path) else []}
+
+
+@eel.expose
+@operation
+def bad_toggle(file):
+    """Немає в bad.txt — дописує новим рядком; вже є — прибирає. Повертає новий стан."""
+    name = Path(os.path.basename(file)).stem
+    path = _bad_path()
+    lines = read_lines(path) if os.path.isfile(path) else []
+    key = name.casefold()
+    if any(l.casefold() == key for l in lines):
+        write_lines(path, [l for l in lines if l.casefold() != key])
+        return {"bad": False, "count": len(lines) - 1}
+    need_nl = False
+    if os.path.isfile(path) and os.path.getsize(path):
+        with open(path, "rb") as f:                  # останній рядок без переносу — спершу додаємо його
+            f.seek(-1, os.SEEK_END)
+            need_nl = f.read(1) not in (b"\n", b"\r")
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(("\n" if need_nl else "") + name + "\n")
+    return {"bad": True, "count": len(lines) + 1}
+
+
+# ---------- ручна обкладинка: користувач сам ставить, розтягує і нахиляє фото на полотні 810×853
+_bg_url = None
+
+
+def _data_url(im, fmt="WEBP", **kw):
+    buf = io.BytesIO()
+    im.save(buf, fmt, **kw)
+    mime = {"WEBP": "image/webp", "JPEG": "image/jpeg", "PNG": "image/png"}[fmt]
+    return f"data:{mime};base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _manual_source(path):
+    """Фото, обрізане по непрозорому вмісту, — так само, як в автоматичних обкладинках."""
+    with Image.open(path) as src:
+        im = ImageOps.exif_transpose(src).convert("RGBA")
+    bbox = im.getbbox()
+    return im.crop(bbox) if bbox else im
+
+
+@eel.expose
+@operation
+def manual_open(subdir, file, box):
+    """Прев'ю (до box px) обрізаного фото, його реальний розмір і фон для взуття."""
+    global _bg_url
+    path = os.path.join(_resolve_subdir(subdir), os.path.basename(file))
+    if not os.path.isfile(path):
+        raise UserError(f"Файл не знайдено: {path}")
+    im = _manual_source(path)
+    width, height = im.size
+    box = max(200, min(int(box), 2400))
+    im.thumbnail((box, box), Image.LANCZOS)
+    if _bg_url is None:
+        with Image.open(ap.BG_IMAGE) as bg:
+            _bg_url = _data_url(bg.convert("RGB").resize(CANVAS_SIZE, Image.LANCZOS), "JPEG", quality=92)
+    return {"url": _data_url(im, "WEBP", quality=92, method=4), "width": width, "height": height,
+            "background": _bg_url, "canvas": list(CANVAS_SIZE), "bg_color": list(BG_COLOR),
+            "child": {"scale": CHILD_SCALE, "bottom": CHILD_BOTTOM_MARGIN},
+            "shoes_bottom": SHOES_BOTTOM_MARGIN}
+
+
+@eel.expose
+@operation
+def manual_save(subdir, file, dst_dir, mode, child, place):
+    """
+    mode: "standard" (фон #f8f8f8) | "shoes" (фон-картинка); child — лише для взуття: зменшення як у дитячих.
+    place: {cx, cy, w, h, angle} — центр і розмір фото на полотні 810×853 (px), нахил у градусах за годинниковою.
+    """
+    path = os.path.join(_resolve_subdir(subdir), os.path.basename(file))
+    if not os.path.isfile(path):
+        raise UserError(f"Файл не знайдено: {path}")
+    dst = _resolve_subdir(dst_dir)
+    w, h = round(float(place["w"])), round(float(place["h"]))
+    if w < 2 or h < 2:
+        raise UserError("Занадто маленьке фото.")
+    if w > 20000 or h > 20000:
+        raise UserError("Занадто велике фото.")
+
+    im = _manual_source(path).resize((w, h), Image.LANCZOS)
+    angle = float(place.get("angle") or 0)
+    if abs(angle) > 0.01:
+        im = im.rotate(-angle, resample=Image.BICUBIC, expand=True, fillcolor=(0, 0, 0, 0))
+
+    if mode == "shoes":
+        with Image.open(ap.BG_IMAGE) as bg:
+            canvas = bg.convert("RGB").resize(CANVAS_SIZE, Image.LANCZOS)
+    else:
+        canvas = Image.new("RGB", CANVAS_SIZE, BG_COLOR)
+    x = round(float(place["cx"]) - im.width / 2)
+    y = round(float(place["cy"]) - im.height / 2)
+    canvas.paste(im, (x, y), im)
+
+    child = bool(child) and mode == "shoes"
+    if child:
+        canvas = shrink_to_child(canvas)
+    out = os.path.join(dst, Path(path).stem + ".jpg")
+    _save_jpg(canvas, out, quality=95 if child else 100)
+    return {"message": f"Збережено: {os.path.basename(dst)}/{os.path.basename(out)}"}
+
+
 # ------------------------------------------------------------------ пакування
 _STORED_EXT = IMAGE_EXTENSIONS | {".zip", ".xlsx", ".xlsm"}   # уже стиснуті — не тиснемо вдруге
 
@@ -1022,28 +1012,42 @@ def _zip_folder(folder, zip_path, progress):
     return len(files)
 
 
+def _pack_name(base):
+    name = os.path.basename(os.path.normpath(base))
+    if name.casefold() in {s.casefold() for s in ap.STRUCTURE + [ap.BACKUPS_DIR]}:
+        raise UserError(f"Основна директорія називається як робоча папка «{name}» — пакування скасовано.")
+    return name
+
+
 @eel.expose
 @operation
-def pack_archives():
+def pack_covers():
+    """«обкладинки» → обкладинки.zip в Основній директорії (наявний перезаписується)."""
+    base = require_base()
+    covers = os.path.join(base, ap.COVERS_DIR)
+    files = [p for p in Path(covers).rglob("*") if p.is_file()] if os.path.isdir(covers) else []
+    if not files:
+        raise UserError(f"Папка «{ap.COVERS_DIR}» порожня.")
+    progress = Progress(len(files), start=2, end=99)
+    n = _zip_folder(covers, os.path.join(base, f"{ap.COVERS_DIR}.zip"), progress)
+    progress.finish("Готово")
+    return {"message": f"Створено {ap.COVERS_DIR}.zip ({n} файлів)"}
+
+
+@eel.expose
+@operation
+def pack_extra():
     """
-    1) <Основна>/<назва Основної>/: Excel + усі папки з «додаткові» → <назва Основної>.zip
-    2) «обкладинки» → обкладинки.zip
-    Архіви лягають в Основну директорію; наявні перезаписуються.
+    <Основна>/<назва Основної>/: Excel (шаблон) + усі папки з «додаткові» → <назва Основної>.zip
+    в Основній директорії (наявний перезаписується).
     """
     base = require_base()
     excel = require_excel()
-    name = os.path.basename(os.path.normpath(base))
+    name = _pack_name(base)
     extra = os.path.join(base, ap.EXTRA_DIR)
-    covers = os.path.join(base, ap.COVERS_DIR)
-
     extra_dirs = sorted(e.path for e in os.scandir(extra) if e.is_dir()) if os.path.isdir(extra) else []
     if not extra_dirs:
         raise UserError(f"У папці «{ap.EXTRA_DIR}» немає жодної папки.")
-    if not os.path.isdir(covers) or not any(Path(covers).rglob("*")):
-        raise UserError(f"Папка «{ap.COVERS_DIR}» порожня.")
-
-    if name.casefold() in {s.casefold() for s in ap.STRUCTURE + [ap.BACKUPS_DIR]}:
-        raise UserError(f"Основна директорія називається як робоча папка «{name}» — пакування скасовано.")
 
     Progress.set(2, f"Збираю папку {name}...")
     pack_dir = os.path.join(base, name)
@@ -1054,14 +1058,11 @@ def pack_archives():
     for d in extra_dirs:
         shutil.copytree(d, os.path.join(pack_dir, os.path.basename(d)))
 
-    total = sum(1 for p in Path(pack_dir).rglob("*") if p.is_file()) + \
-        sum(1 for p in Path(covers).rglob("*") if p.is_file())
+    total = sum(1 for p in Path(pack_dir).rglob("*") if p.is_file())
     progress = Progress(total, start=10, end=99)
-    n_pack = _zip_folder(pack_dir, os.path.join(base, f"{name}.zip"), progress)
-    n_covers = _zip_folder(covers, os.path.join(base, f"{ap.COVERS_DIR}.zip"), progress)
+    n = _zip_folder(pack_dir, os.path.join(base, f"{name}.zip"), progress)
     progress.finish("Готово")
-    return {"message": f"Створено {name}.zip ({n_pack} файлів, папок з «{ap.EXTRA_DIR}»: {len(extra_dirs)}) "
-                       f"і {ap.COVERS_DIR}.zip ({n_covers} файлів)"}
+    return {"message": f"Створено {name}.zip ({n} файлів: шаблон + папок з «{ap.EXTRA_DIR}»: {len(extra_dirs)})"}
 
 
 # ------------------------------------------------------------------ бекап та очищення

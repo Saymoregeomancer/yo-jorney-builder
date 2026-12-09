@@ -37,19 +37,19 @@
           <div class="tooltip tree" id="structureTip" role="tooltip">
             <div class="tree-title">📁 Основна директорія</div>
             <ul>
-              <li><b data-folder="downloaded">downloaded-images/</b><span>Step 3 — завантажені фото, підпапка на кожен артикул</span></li>
+              <li><b data-folder="downloaded">downloaded-images/</b><span>фото, підпапка на кожен артикул — джерело для «Відбір фото»</span></li>
               <li><b data-folder="png">png/</b><span>вирізані PNG одягу — вхід для обкладинок одягу та «Виділити взуття»</span></li>
               <li><b data-folder="png_shoes">png_shoes/</b><span>PNG взуття — вхід для обкладинок взуття</span></li>
               <li><b data-folder="png_bc">png_bc/</b><span>використані PNG (сюди переміщуються після генерації); джерело для дитячих обкладинок; потрапляє в бекап</span></li>
               <li><b data-folder="covers">обкладинки/</b><span>готові обкладинки JPG (папку можна змінити в п.5)</span></li>
-              <li><b data-folder="bot">бот/</b><span>фото з бота, підпапка на артикул; ці артикули не парсяться в п.3</span></li>
+              <li><b data-folder="bot">бот/</b><span>фото з бота, підпапка на артикул</span></li>
               <li><b data-folder="bad">bad/</b><span>брак, винесений з png_bc за списком bad.txt</span></li>
               <li><b data-folder="backups">_backups/</b><span>бекапи: Excel + png_bc</span></li>
               <li><b data-folder="obc_src">obc_src/</b><span>п.6 — основні фото (фіолетові), назва файлу = назва папки-артикулу</span></li>
-              <li><b data-folder="extra">додаткові/</b><span>п.6 — додаткові фото (оранжеві), підпапка на артикул; потрапляє в архів п.7</span></li>
+              <li><b data-folder="extra">додаткові/</b><span>п.6 — додаткові фото (оранжеві), підпапка на артикул; потрапляє в архів «додаткові + шаблон» (п.7)</span></li>
               <li class="file"><b data-folder="child_txt">child_shoes.txt</b><span>список дитячого взуття (п.2)</span></li>
-              <li class="file"><b data-folder="bad_txt">bad.txt</b><span>артикули браку, по одному на рядок (створюєте самі)</span></li>
-              <li class="file"><b data-folder="not_found_txt">not_found.txt</b><span>не знайдені артикули</span></li>
+              <li class="file"><b data-folder="bad_txt">bad.txt</b><span>артикули браку, по одному на рядок (вручну або вкладка «Брак»)</span></li>
+              <li class="file"><b data-folder="not_found_txt">not_found.txt</b><span>артикули без фото в obc_src: «код | назва | бренд» (п.3)</span></li>
             </ul>
             <div class="tree-note">Папки створюються автоматично при виборі Основної директорії.</div>
           </div>
@@ -108,66 +108,55 @@
           <div class="card-head">
             <span class="step">7</span>
             <h2>Пакування</h2>
-            <span class="hint" data-tip="Створює папку з назвою Основної директорії, копіює в неї Excel і всі папки з «додаткові», пакує її в zip. Окремо пакує в zip папку «обкладинки».">?</span>
+            <span class="hint" data-tip="Архіви лягають в Основну директорію, наявні перезаписуються. «Додаткові + шаблон»: папка з назвою Основної директорії, у ній Excel і всі папки з «додаткові».">?</span>
           </div>
-          <ul class="pack-list">
-            <li><span class="pack-ico">🗂</span><b id="packName">&lt;Основна директорія&gt;.zip</b><span>Excel + додаткові/*</span></li>
-            <li><span class="pack-ico">🖼</span><b>обкладинки.zip</b><span>папка обкладинки</span></li>
-          </ul>
-          <button class="wide accent" onclick="packArchives()">
-            <svg viewBox="0 0 24 24"><path d="M4 7h16v13H4zM2 3h20v4H2zM10 11h4"/></svg>
-            Створити архіви
-          </button>
+          <div class="pack-buttons">
+            <button class="pack-btn" onclick="run('pack_covers')" data-tip="Пакує папку «обкладинки» в обкладинки.zip">
+              <span class="pack-ico">🖼</span>
+              <span class="pack-text"><b>Архів обкладинок</b><span>обкладинки.zip</span></span>
+            </button>
+            <button class="pack-btn" onclick="run('pack_extra')" data-tip="Excel (шаблон) + усі папки з «додаткові» → &lt;Основна директорія&gt;.zip">
+              <span class="pack-ico">🗂</span>
+              <span class="pack-text"><b>Додаткові + шаблон</b><span id="packName">&lt;Основна директорія&gt;.zip</span></span>
+            </button>
+          </div>
         </section>
       </aside>
 
       <!-- ============ Права колонка: кроки ============ -->
       <div class="column wide-col">
-        <section class="card">
+        <section class="card nf-card">
           <div class="card-head">
             <span class="step">3</span>
-            <h2>Парсинг фото</h2>
-            <span class="hint" data-tip="Шукає фото по артикулах з листа «Шаблон» і зберігає в downloaded-images/&lt;артикул&gt;/. Артикули, для яких у папці «бот» уже є підпапка з такою назвою, пропускаються.">?</span>
+            <h2>Не знайдені</h2>
+            <span class="hint" data-tip="«Сформувати»: артикули з листа «Шаблон», для яких немає фото в obc_src → not_found.txt (код | назва | бренд). Виберіть артикул у списку (або ↑ ↓), кнопка пошуку відкриє DuckDuckGo і Google Картинки в основному браузері і скопіює артикул у буфер обміну.">?</span>
+            <span class="nf-count push" id="nfCount"></span>
           </div>
-          <div class="row">
-            <label class="field grow">
-              <span>API ключ serper.dev</span>
-              <input id="apiKey" type="password" placeholder="Ключ" autocomplete="off" />
-            </label>
-            <label class="field narrow">
-              <span>Регіон</span>
-              <input id="region" type="text" placeholder="напр. ua" />
-            </label>
-            <button class="accent" onclick="downloadImages()">
-              <svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
-              Завантажити
-            </button>
+          <div class="nf-body">
+            <div class="nf-list" id="nfList" tabindex="0">
+              <div class="nf-empty">Натисніть «Сформувати»</div>
+            </div>
+            <div class="nf-side">
+              <button class="wide" onclick="nfGenerate()" data-tip="Excel «Шаблон» ↔ obc_src → not_found.txt">
+                <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>Сформувати
+              </button>
+              <div class="nf-current" id="nfCurrent">—</div>
+              <button class="wide accent" onclick="nfSearch('brand')" data-tip="DuckDuckGo + Google Картинки: «код бренд». Артикул → буфер обміну.">
+                <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.3-4.3"/></svg>Код + бренд
+              </button>
+              <button class="wide accent" onclick="nfSearch('name')" data-tip="DuckDuckGo + Google Картинки: «код назва». Артикул → буфер обміну.">
+                <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.3-4.3"/></svg>Код + назва
+              </button>
+            </div>
           </div>
-          <details class="more">
-            <summary>Проксі (необов'язково)</summary>
-            <label class="field">
-              <span>Якщо пряме завантаження не вдалось — повтор через проксі</span>
-              <input id="proxy" type="text" placeholder="http://user:pass@host:port" autocomplete="off" />
-            </label>
-          </details>
         </section>
 
         <section class="card">
           <div class="card-head">
             <span class="step">4</span>
-            <h2>Перевірка та підготовка</h2>
+            <h2>Підготовка</h2>
           </div>
           <div class="tool-grid">
-            <div class="tool">
-              <div class="tool-title">
-                Список не знайдених
-                <span class="hint" data-tip="Порівнює артикули з Excel з назвами зображень у вибраній папці → not_found.txt">?</span>
-              </div>
-              <div class="row tight">
-                <select class="dir-select grow" id="notFoundDir" data-default="downloaded"></select>
-                <button onclick="runWithDir('generate_not_found_list', 'notFoundDir')">Генерувати</button>
-              </div>
-            </div>
             <div class="tool">
               <div class="tool-title">
                 Зміна формату в JPG
@@ -176,47 +165,6 @@
               <div class="row tight">
                 <select class="dir-select grow" id="extDir" data-default="downloaded"></select>
                 <button onclick="runWithDir('change_ext', 'extDir')">Змінити</button>
-              </div>
-            </div>
-            <div class="tool">
-              <div class="tool-title">
-                Переназвати
-                <span class="hint" data-tip="«1___КОД___...jpg» → «КОД.jpg» у вибраній папці">?</span>
-              </div>
-              <div class="row tight">
-                <select class="dir-select grow" id="renameDir" data-default="obc"></select>
-                <button onclick="runWithDir('rename', 'renameDir')">Переназвати</button>
-              </div>
-            </div>
-            <div class="tool">
-              <div class="tool-title">
-                Переназвати з бота
-                <span class="hint" data-tip="«КОД-назва-1.jpg» → «КОД-назва.jpg»: назва ділиться по «-», останній фрагмент відкидається. Якщо така назва вже є, файл пропускається.">?</span>
-              </div>
-              <div class="row tight">
-                <select class="dir-select grow" id="renameBotDir" data-default="bot"></select>
-                <button onclick="runWithDir('rename_bot', 'renameBotDir')">Переназвати</button>
-              </div>
-            </div>
-            <div class="tool">
-              <div class="tool-title">
-                «_» → «-»
-                <span class="hint" data-tip="Усі файли папки (разом з підпапками): назва ділиться по «_» і з'єднується через «-». «КОД_назва_1.jpg» → «КОД-назва-1.jpg». Якщо така назва вже є, файл пропускається.">?</span>
-              </div>
-              <div class="row tight">
-                <select class="dir-select grow" id="dashBotDir" data-default="bot"></select>
-                <button onclick="runWithDir('underscores_to_dashes', 'dashBotDir')">Замінити</button>
-              </div>
-            </div>
-            <div class="tool">
-              <div class="tool-title">
-                Групувати по 3
-                <span class="hint" data-tip="Розкладає файли папки у group_1, group_2, … по 3 файли">?</span>
-              </div>
-              <div class="row tight">
-                <input id="groupPath" class="grow" type="text" placeholder="Шлях до папки" />
-                <button class="ghost" onclick="chooseGroupDir()">…</button>
-                <button onclick="groupImages()">Групувати</button>
               </div>
             </div>
           </div>
@@ -290,7 +238,24 @@
           </div>
         </section>
       </div>
-      <!-- ============ Третя колонка: відбір фото ============ -->
+      <!-- ============ Робоча зона: вкладки ============ -->
+      <div class="workspace">
+        <div class="ws-tabs" role="tablist">
+          <button class="ws-tab active" data-tab="gallery" role="tab">
+            <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            Відбір фото і редагування
+          </button>
+          <button class="ws-tab" data-tab="bad" role="tab">
+            <svg viewBox="0 0 24 24"><path d="M12 3 2 20h20zM12 10v4M12 17v.5"/></svg>
+            Брак → bad.txt
+          </button>
+          <button class="ws-tab" data-tab="manual" role="tab">
+            <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 15l3-3 2 2 3-3M8 8h3"/></svg>
+            Ручна обкладинка
+          </button>
+        </div>
+
+        <div class="ws-panel" data-panel="gallery">
       <div class="column gallery-col">
         <section class="card gallery-card">
           <div class="card-head">
@@ -352,7 +317,7 @@
         <section class="card dock-card" id="dock">
           <div class="card-head">
             <h2>Редагування</h2>
-            <span class="hint" data-tip="Наведіть на фото у «Відбір фото» — воно відкриється тут. Обрізка (рамка), нахил і поворот зберігаються автоматично поверх оригіналу через 0,5 с після останньої зміни. «Відмінити» (Ctrl+Z) повертає попередню версію файлу, доки програма відкрита.">?</span>
+            <span class="hint" data-tip="Наведіть на фото у «Відбір фото» — воно відкриється тут. Обрізка (рамка), нахил і поворот зберігаються автоматично поверх оригіналу: через 0,5 с після останньої зміни, а після зміни нахилу — через 2 с. Курсор над цією панеллю: ← → — нахил на 0,1° (Shift — на 1°). «Відмінити» (Ctrl+Z) повертає попередню версію файлу, доки програма відкрита.">?</span>
             <span class="dock-status push" id="dockStatus"></span>
           </div>
           <div class="dock-head">
@@ -383,6 +348,114 @@
             <button class="ghost" title="Повернути попередню версію файлу (Ctrl+Z)" onclick="dockUndo()">↶ Відмінити</button>
           </div>
         </section>
+      </div>
+        </div>
+
+        <!-- ---------- Брак: клік по фото → bad.txt ---------- -->
+        <div class="ws-panel" data-panel="bad" hidden>
+          <div class="column span-col">
+            <section class="card gallery-card">
+              <div class="card-head">
+                <h2>Брак → bad.txt</h2>
+                <span class="hint" data-tip="Виберіть папку з фото. Клік по фото — його назва без розширення дописується новим рядком у bad.txt (Основна директорія). Повторний клік — прибирає з bad.txt. Червоні — вже є в bad.txt.">?</span>
+                <span class="nf-count push" id="badCount"></span>
+                <button class="icon-only ghost" onclick="openFolder(state.structure.bad_txt)" title="Відкрити bad.txt">
+                  <svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
+                </button>
+                <button class="icon-only ghost" onclick="badLoad()" title="Перечитати папку і bad.txt">
+                  <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>
+                </button>
+              </div>
+              <div class="row tight">
+                <select class="dir-select grow" id="badSrc" data-default="covers"></select>
+                <label class="size-ctl" title="Розмір мініатюр">
+                  <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
+                  <input type="range" id="badSize" min="100" max="260" step="10" value="160" />
+                </label>
+              </div>
+              <div class="thumbs big" id="badThumbs" tabindex="-1">
+                <div class="thumbs-empty">Виберіть папку — тут з'являться фото</div>
+              </div>
+              <div class="legend">
+                <span><i class="sw bad"></i>Клік — у bad.txt / прибрати з bad.txt</span>
+                <span id="badFiles"></span>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <!-- ---------- Ручна обкладинка ---------- -->
+        <div class="ws-panel" data-panel="manual" hidden>
+          <div class="column gallery-col">
+            <section class="card gallery-card">
+              <div class="card-head">
+                <h2>Ручна обкладинка</h2>
+                <span class="hint" data-tip="Виберіть вид і папки, клікніть фото — воно з'явиться на полотні 810×853. Тягніть фото мишею; рамка: кути — пропорційно, сторони — розтягнути (Shift на куті — вільно). Колесо — масштаб. Нахил — повзунок або ← →, масштаб — ↑ ↓ (Shift — крок більший). Enter — зберегти. Збережена обкладинка: «в»/&lt;назва&gt;.jpg; фото-джерело не переміщується.">?</span>
+                <button class="icon-only ghost push" onclick="manualLoadList()" title="Перечитати папку">
+                  <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>
+                </button>
+              </div>
+              <div class="row tight">
+                <div class="seg" id="manualMode">
+                  <button class="seg-btn active" data-mode="standard" data-tip="Фон #f8f8f8, як «Одяг без моделей»">Стандарт</button>
+                  <button class="seg-btn" data-mode="shoes" data-tip="Фон як в обкладинках взуття">Взуття</button>
+                </div>
+                <label class="check" data-tip="Лише для взуття: готова обкладинка зменшується і ставиться як у дитячих (64%, 100 px від низу)">
+                  <input type="checkbox" id="manualChild" /> <span>Дитяче взуття</span>
+                </label>
+              </div>
+              <div class="manual-dirs">
+                <label class="cover-dir" data-tip="Звідки брати фото">з <select class="dir-select" id="manualSrc" data-default="png"></select></label>
+                <label class="cover-dir" data-tip="Куди зберегти обкладинку">в <select class="dir-select" id="manualDst" data-default="covers"></select></label>
+              </div>
+              <div class="thumbs" id="manualThumbs" tabindex="-1">
+                <div class="thumbs-empty">Виберіть папку — тут з'являться фото</div>
+              </div>
+              <div class="legend">
+                <span><i class="sw done"></i>Вже є обкладинка в папці «в»</span>
+                <span id="manualFiles"></span>
+              </div>
+            </section>
+          </div>
+          <div class="column dock-col">
+            <section class="card dock-card">
+              <div class="card-head">
+                <h2>Полотно 810×853</h2>
+                <span class="dock-status push" id="manualStatus"></span>
+              </div>
+              <div class="dock-head">
+                <b id="manualName">—</b>
+                <span class="editor-size" id="manualSize"></span>
+              </div>
+              <div class="editor-stage manual-stage" id="manualStage" tabindex="0">
+                <canvas id="manualCanvas"></canvas>
+                <div class="editor-loading" id="manualLoading">Клікніть фото зліва</div>
+              </div>
+              <div class="editor-tools">
+                <label class="editor-angle grow" title="Довжина фото по горизонталі; висота змінюється пропорційно. Подвійний клік — «Вписати»">
+                  <span>Довжина</span>
+                  <input type="range" id="manualWidth" min="20" max="1600" step="1" value="810" />
+                  <input type="number" id="manualWidthNum" min="20" max="3000" step="1" value="810" />
+                  <span>px</span>
+                </label>
+              </div>
+              <div class="editor-tools">
+                <label class="editor-angle grow">
+                  <span>Нахил</span>
+                  <input type="range" id="manualAngle" min="-45" max="45" step="0.1" value="0" />
+                  <input type="number" id="manualAngleNum" min="-45" max="45" step="0.1" value="0" />
+                  <span>°</span>
+                </label>
+              </div>
+              <div class="editor-tools">
+                <button class="ghost" onclick="manualFit()" title="Поставити як в автоматичній обкладинці">Вписати</button>
+                <span class="spacer"></span>
+                <button class="accent" onclick="manualSave(false)" title="Зберегти (Enter)">Зберегти</button>
+                <button class="ghost" onclick="manualSave(true)" title="Зберегти і відкрити наступне фото">Зберегти → далі</button>
+              </div>
+            </section>
+          </div>
+        </div>
       </div>
     </main>
 
