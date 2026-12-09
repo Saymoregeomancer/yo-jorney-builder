@@ -137,7 +137,8 @@
               <div class="nf-empty">Натисніть «Сформувати»</div>
             </div>
             <div class="nf-side">
-              <button class="wide" onclick="nfGenerate()" data-tip="Excel «Шаблон» ↔ obc_src → not_found.txt">
+              <select class="dir-select" id="nfSrc" data-default="obc_src" data-tip="З якою папкою звіряти артикули (за замовчуванням obc_src)"></select>
+              <button class="wide" onclick="nfGenerate()" data-tip="Excel «Шаблон» ↔ вибрана папка → not_found.txt">
                 <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>Сформувати
               </button>
               <div class="nf-current" id="nfCurrent">—</div>

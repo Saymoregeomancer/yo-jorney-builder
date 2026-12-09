@@ -291,17 +291,22 @@ def _template_rows():
 
 @eel.expose
 @operation
-def generate_not_found_list():
-    """Артикули з «Шаблон», яких немає в obc_src → not_found.txt: «A | C | J» (код | назва | бренд)."""
+def generate_not_found_list(subdir=""):
+    """Артикули з «Шаблон», яких немає в папці (за замовчуванням obc_src) → not_found.txt:
+    «A | C | J» (код | назва | бренд)."""
     base = require_base()
-    found = _stems(ensure_dir(os.path.join(base, ap.OBC_SRC_DIR)))
+    if subdir:
+        folder = _resolve_subdir(subdir)
+    else:
+        subdir, folder = ap.OBC_SRC_DIR, ensure_dir(os.path.join(base, ap.OBC_SRC_DIR))
+    found = _stems(folder)
     rows, total = [], 0
     for code, name, brand in _template_rows():
         total += 1
         if code.casefold() not in found:
             rows.append(NOT_FOUND_SEP.join((code, name, brand)))
     write_lines(os.path.join(base, ap.NOT_FOUND_TXT), rows)
-    return {"message": f"Не знайдено в {ap.OBC_SRC_DIR}: {len(rows)} з {total}. Список: {ap.NOT_FOUND_TXT}",
+    return {"message": f"Не знайдено в {subdir}: {len(rows)} з {total}. Список: {ap.NOT_FOUND_TXT}",
             "items": _parse_not_found(rows)}
 
 

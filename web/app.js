@@ -1087,7 +1087,7 @@ async function nfLoad() {
 }
 
 async function nfGenerate() {
-  const res = await run("generate_not_found_list");
+  const res = await run("generate_not_found_list", $("#nfSrc").value || "");
   if (!res || !res.ok) return;
   nf.items = res.items;
   nf.index = nf.items.length ? 0 : -1;
